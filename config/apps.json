@@ -1,0 +1,38 @@
+{
+  "_help": "The apps AppDash tracks. Edits apply within a minute, no restart needed. Fields: id (short, used in URLs and the tracking snippet), name, hosts (nginx server_names; traffic for these counts toward the app), compose (Docker Compose project name), health (URL checked every minute from the server; redirects count as up), url (link in the dashboard), log (optional: an app's own nginx access log in 'combined' format, for apps whose server block sets its own access_log).",
+  "apps": [
+    {
+      "id": "posturaly",
+      "name": "Posturaly",
+      "hosts": ["posturaly.com", "www.posturaly.com"],
+      "compose": "posturaly",
+      "health": "http://127.0.0.1:8787/api/health",
+      "url": "https://posturaly.com",
+      "log": { "path": "/var/log/nginx/posturaly.access.log", "format": "combined" }
+    },
+    {
+      "id": "furnelli",
+      "name": "Furnelli",
+      "hosts": ["furnelli.rndrs.com"],
+      "compose": "furnelli",
+      "health": "http://127.0.0.1:3010/",
+      "url": "https://furnelli.rndrs.com"
+    },
+    {
+      "id": "pixisort",
+      "name": "Pixisort",
+      "hosts": ["pixisort.rndrs.com"],
+      "compose": "pixisort",
+      "health": "http://127.0.0.1:3020/",
+      "url": "https://pixisort.rndrs.com"
+    },
+    {
+      "id": "appdash",
+      "name": "AppDash",
+      "hosts": ["dash.rndrs.com"],
+      "compose": "appdash",
+      "health": "http://127.0.0.1:3030/healthz",
+      "url": "https://dash.rndrs.com"
+    }
+  ]
+}

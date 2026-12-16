@@ -1,0 +1,65 @@
+# AppDash
+
+A small monitor for this server and the Docker apps on it, at **https://dash.rndrs.com** (admin login).
+
+- **Server:** CPU, load, memory, swap, disk, network, nginx connections and requests per minute.
+- **Apps:** health check every minute (up/down, latency, uptime %), their containers' CPU and memory,
+  and web statistics: visitors, page views, requests, 4xx/5xx, p95 response time, top pages,
+  referrers, countries, browsers, OS, devices and 404s.
+- **Containers:** every container on the host with its state, CPU and memory.
+- **Clicks (optional):** a cookie-free script (`/t.js`) that records outbound links, clicks on
+  `[data-track]` elements and `appdash("event")` calls. Nothing is added to an app unless you add it.
+
+Python standard library only, SQLite storage, hand-drawn SVG charts. No CDNs, no third-party scripts.
+About 10 MB of RAM.
+
+## How it works
+
+```
+nginx (host) ── every server block without its own access_log ──> /var/log/nginx/appdash.log (JSON)
+             ── stub_status on 127.0.0.1:8091
+             ── dash.rndrs.com ──> 127.0.0.1:3030  appdash-app-1   (host network, uid 10003, read-only)
+                                                        │  reads logs (group adm), /proc
+                                                        └─> 127.0.0.1:2375  appdash-dockerproxy-1
+                                                              (GET /containers only, socket mounted ro)
+```
+
+- Apps that keep their own nginx `access_log` (Posturaly) are read from that file instead
+  (`"log"` in `config/apps.json`, nginx `combined` format: no timings or countries there).
+- Page views = `GET` 200 HTML responses to non-bot user agents; vulnerability probes are filtered out.
+- Visitors = distinct `sha256(daily salt + app + user agent + IP)` per day. Salts older than a day are
+  deleted, so visitors cannot be followed across days; IPs and user agents are never stored.
+- Retention: host samples 31 days, container samples 14 days, hourly traffic 400 days, top lists 95 days.
+
+## Layout (`/opt/appdash`, a checkout of this repo)
+
+| Path | What |
+|---|---|
+| `appdash/` | the app (server, collectors, API, static front end) |
+| `config/apps.json` | the apps to track: hosts, Compose project, health URL. Changes apply within a minute. |
+| `compose.yaml`, `Dockerfile` | the two containers |
+| `deploy/nginx/` | `http.conf` (JSON log + stub_status), `site.conf` (dash.rndrs.com), `bootstrap.conf` (first certificate) |
+| `deploy.sh` | the single deploy entry point (idempotent) |
+| `bin/appdash-passwd` | set the admin password |
+| `appdash.env` | secrets, root-only, not in git (see `appdash.env.example`) |
+| `data/` | SQLite database, not in git |
+| `acme/` | certbot webroot |
+
+The system only gets pointers: `/etc/nginx/conf.d/appdash.conf` (includes from `deploy/nginx/`) and
+the Let's Encrypt certificate for dash.rndrs.com (certbot webroot, reloads nginx on renewal).
+
+## Operations
+
+```sh
+cd /opt/appdash
+git pull && sudo ./deploy.sh              # deploy / update
+sudo bin/appdash-passwd                   # change the admin password (signs everyone out)
+sudo bin/appdash-passwd --random          # generate one and print it
+docker compose ps | logs -f app | restart
+```
+
+To track a new app, add it to `config/apps.json` (`id`, `name`, `hosts`, `compose`, `health`).
+Traffic for its hostnames is picked up automatically if its nginx server block has no `access_log` of its own.
+
+To record clicks in an app, add the snippet shown on its page in the dashboard and allow
+`https://dash.rndrs.com` in that app's CSP (`script-src` and `connect-src`).

@@ -1,0 +1,77 @@
+# AppDash: server and app monitor at https://dash.rndrs.com
+#
+#   cd /opt/appdash && docker compose ps | logs -f | restart
+#
+# The host's nginx terminates TLS and proxies dash.rndrs.com to 127.0.0.1:3030 (deploy/nginx/site.conf).
+name: appdash
+
+services:
+  app:
+    build: .
+    image: appdash:latest
+    restart: unless-stopped
+    init: true
+    # Host network: the app sees the host's network counters and reaches nginx's stub_status and the
+    # socket proxy on loopback. It still only listens on 127.0.0.1:3030.
+    network_mode: host
+    env_file: appdash.env
+    environment:
+      APPDASH_LISTEN: 127.0.0.1
+      APPDASH_PORT: "3030"
+      APPDASH_DB: /data/appdash.db
+      APPDASH_APPS: /config/apps.json
+      APPDASH_DOCKER_URL: http://127.0.0.1:2375
+      APPDASH_NGINX_STATUS: http://127.0.0.1:8091/nginx_status
+      APPDASH_NGINX_LOG: /var/log/nginx/appdash.log
+      APPDASH_DISK_PATH: /var/log/nginx
+    volumes:
+      - ./data:/data
+      - ./config:/config:ro
+      # nginx logs are root:adm 0640; the container joins group adm (gid 4) to read them.
+      - /var/log/nginx:/var/log/nginx:ro
+    group_add: ["4"]
+    user: "10003:10003"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 160m
+    pids_limit: 64
+    depends_on: [dockerproxy]
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: "3"
+
+  # Read-only view of the Docker API: only GET on /containers (list, inspect, stats).
+  # The app never gets the Docker socket itself.
+  dockerproxy:
+    image: tecnativa/docker-socket-proxy:v0.4.1
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      POST: 0
+      PING: 1
+      VERSION: 1
+      LOG_LEVEL: warning
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:2375:2375"
+    read_only: true
+    tmpfs:
+      - /run:size=4m
+      - /tmp:size=4m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 48m
+    pids_limit: 64
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: "2"

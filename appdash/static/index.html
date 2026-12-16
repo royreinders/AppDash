@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AppDash</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="top">
+  <a class="brand" href="#/"><img class="mark" src="/static/favicon.svg" alt=""><b>AppDash</b><span>dash.rndrs.com</span></a>
+  <span class="live" id="live"><i></i><span>Live</span></span>
+  <div class="spacer"></div>
+  <div class="seg" role="group" aria-label="Time range" id="range">
+    <button data-r="24h" aria-pressed="true">24h</button>
+    <button data-r="7d" aria-pressed="false">7 days</button>
+    <button data-r="30d" aria-pressed="false">30 days</button>
+  </div>
+  <button class="ghost" id="theme" title="Switch light / dark">Theme</button>
+  <form method="post" action="/logout"><button class="ghost" type="submit">Sign out</button></form>
+</div>
+<main id="view"></main>
+<script src="/static/app.js"></script>
+</body>
+</html>

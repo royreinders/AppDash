@@ -1,0 +1,317 @@
+"""Tails nginx access logs and turns them into traffic statistics.
+
+Two formats are understood:
+  * "json"     - AppDash's own http-level log (deploy/nginx/http.conf); every server block that
+                 has no access_log of its own writes here, with host, timing and country.
+  * "combined" - nginx's default format, for apps that keep their own log file (an app entry in
+                 apps.json can name one under "log"). It has no host, so the app is fixed.
+No IP address or user agent is stored; visitors are counted with a hash salted per day.
+"""
+import hashlib
+import json
+import os
+import re
+import secrets
+from collections import defaultdict
+from datetime import datetime
+from urllib.parse import urlsplit
+
+from . import config, db
+
+BOT_RE = re.compile(
+    r"bot|crawl|spider|slurp|curl|wget|python|go-http|java/|okhttp|libwww|httpclient|headless|"
+    r"monitor|uptime|preview|scan|zgrab|masscan|nmap|nikto|facebookexternalhit|lighthouse|"
+    r"axios|node-fetch|undici|ahrefs|semrush|mj12|dataforseo|bytespider|gptbot|claude|^-?$",
+    re.I,
+)
+COMBINED_RE = re.compile(
+    r'^(?P<ip>\S+) \S+ \S+ \[(?P<t>[^\]]+)\] "(?P<m>[A-Z]+) (?P<u>\S+)[^"]*" (?P<s>\d{3}) (?P<b>\d+|-) '
+    r'"(?P<ref>[^"]*)" "(?P<ua>[^"]*)"'
+)
+STATIC_RE = re.compile(r"\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|map|json|txt|xml|wasm|webmanifest|tflite|task|mp4|webm)$", re.I)
+# Vulnerability probes; SPAs often answer them with 200 + index.html, so they would look like page views.
+PROBE_RE = re.compile(
+    r"/\.|\.(php\d?|env|ya?ml|ini|bak|sql|asp|aspx|jsp|cgi|conf|config|log|old|orig|swp|zip|tar|gz|rar|7z|pem|key)$|"
+    r"wp-|wordpress|phpmyadmin|/cgi-bin|/vendor/|/actuator|/telescope|/debug|/console|/admin/config|/server-status",
+    re.I,
+)
+RT_EDGES = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
+MAX_READ = 32 * 1024 * 1024
+OTHER = "_other"  # traffic for hostnames that belong to no registered app (scanners, IP hits)
+
+
+def ua_parts(ua):
+    u = ua.lower()
+    if "edg/" in u:
+        b = "Edge"
+    elif "opr/" in u or "opera" in u:
+        b = "Opera"
+    elif "samsungbrowser" in u:
+        b = "Samsung"
+    elif "firefox/" in u or "fxios" in u:
+        b = "Firefox"
+    elif "chrome/" in u or "crios" in u:
+        b = "Chrome"
+    elif "safari/" in u:
+        b = "Safari"
+    else:
+        b = "Other"
+    if "iphone" in u or "ipad" in u or "ios" in u:
+        o = "iOS"
+    elif "android" in u:
+        o = "Android"
+    elif "windows" in u:
+        o = "Windows"
+    elif "mac os" in u or "macintosh" in u:
+        o = "macOS"
+    elif "cros" in u:
+        o = "ChromeOS"
+    elif "linux" in u:
+        o = "Linux"
+    else:
+        o = "Other"
+    if "ipad" in u or "tablet" in u:
+        d = "Tablet"
+    elif "mobi" in u or "iphone" in u or "android" in u:
+        d = "Mobile"
+    else:
+        d = "Desktop"
+    return b, o, d
+
+
+class Agg:
+    """Collects one batch of counters, then writes them in a single transaction."""
+
+    def __init__(self):
+        self.hourly = defaultdict(lambda: defaultdict(float))
+        self.minute = defaultdict(lambda: [0, 0])
+        self.top = defaultdict(int)
+        self.visitors = set()
+        self.salts = {}
+
+    def salt(self, day):
+        s = self.salts.get(day)
+        if s is None:
+            r = db.one("SELECT salt FROM salts WHERE day=?", (day,))
+            if r:
+                s = r["salt"]
+            else:
+                s = secrets.token_hex(16)
+                db.conn().execute("INSERT OR IGNORE INTO salts(day,salt) VALUES(?,?)", (day, s))
+                s = db.one("SELECT salt FROM salts WHERE day=?", (day,))["salt"]
+            self.salts[day] = s
+        return s
+
+    def add(self, app, ts, ip, method, uri, status, nbytes, rt, ref, ua, cc, ctype, own_hosts):
+        hour = int(ts) // 3600 * 3600
+        h = self.hourly[(app, hour)]
+        h["requests"] += 1
+        h["bytes"] += nbytes
+        h["s%d" % min(max(status // 100, 2), 5)] += 1
+        if rt is not None:
+            h["rt_sum"] += rt
+            h["rt_n"] += 1
+            b = 6
+            for i, edge in enumerate(RT_EDGES):
+                if rt < edge:
+                    b = i
+                    break
+            h["rt_b%d" % b] += 1
+        mn = self.minute[(app, int(ts) // 60 * 60)]
+        mn[0] += 1
+        if app == OTHER:
+            return
+        path = uri.split("?", 1)[0][:200] or "/"
+        bot = bool(BOT_RE.search(ua or "-")) or bool(PROBE_RE.search(path))
+        if bot:
+            h["bots"] += 1
+            return
+        day = config.local_day(ts)
+        if status == 404:
+            self.top[(app, day, "notfound", path)] += 1
+        if ctype is not None:
+            is_page = ctype.startswith("text/html")
+        else:
+            is_page = not STATIC_RE.search(path) and not path.startswith(("/api/", "/_next/", "/assets/"))
+        if method != "GET" or status != 200 or not is_page:
+            return
+        h["pageviews"] += 1
+        mn[1] += 1
+        self.top[(app, day, "path", path)] += 1
+        if ref and ref != "-":
+            try:
+                rh = (urlsplit(ref).hostname or "").lower()
+            except ValueError:
+                rh = ""
+            if rh.startswith("www."):
+                rh = rh[4:]
+            if rh and rh not in own_hosts:
+                self.top[(app, day, "ref", rh)] += 1
+        if cc and len(cc) == 2 and cc not in ("XX", "T1"):
+            self.top[(app, day, "country", cc.upper())] += 1
+        b, o, d = ua_parts(ua or "")
+        self.top[(app, day, "browser", b)] += 1
+        self.top[(app, day, "os", o)] += 1
+        self.top[(app, day, "device", d)] += 1
+        ipkey = "%s|%s|%s|%s" % (self.salt(day), app, ua or "-", ip)
+        self.visitors.add((app, day, hour, hashlib.sha256(ipkey.encode()).hexdigest()[:20]))
+
+    def flush(self):
+        if not (self.hourly or self.minute or self.top or self.visitors):
+            return
+        c = db.conn()
+        c.execute("BEGIN")
+        try:
+            for (app, hour), vals in self.hourly.items():
+                cols = list(vals.keys())
+                c.execute(
+                    "INSERT INTO hourly(app,hour,%s) VALUES(?,?,%s) ON CONFLICT(app,hour) DO UPDATE SET %s"
+                    % (",".join(cols), ",".join("?" * len(cols)), ",".join("%s=%s+excluded.%s" % (k, k, k) for k in cols)),
+                    (app, hour, *[vals[k] for k in cols]),
+                )
+            for (app, ts), (r, p) in self.minute.items():
+                c.execute(
+                    "INSERT INTO minute(app,ts,requests,pageviews) VALUES(?,?,?,?) ON CONFLICT(app,ts) DO UPDATE SET "
+                    "requests=requests+excluded.requests, pageviews=pageviews+excluded.pageviews",
+                    (app, ts, r, p),
+                )
+            for (app, day, kind, k), n in self.top.items():
+                c.execute(
+                    "INSERT INTO daily_top(app,day,kind,k,n) VALUES(?,?,?,?,?) ON CONFLICT(app,day,kind,k) DO UPDATE SET n=n+excluded.n",
+                    (app, day, kind, k, n),
+                )
+            c.executemany("INSERT OR IGNORE INTO visitors(app,day,hour,v) VALUES(?,?,?,?)", list(self.visitors))
+            c.execute("COMMIT")
+        except Exception:
+            c.execute("ROLLBACK")
+            raise
+        self.__init__()
+
+
+def _parse_json(line):
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return None
+    try:
+        ts = datetime.fromisoformat(r["t"]).timestamp()
+    except (KeyError, ValueError):
+        return None
+    ut = r.get("ut") or ""
+    rt = r.get("rt")
+    # Prefer the upstream time for proxied apps (what the app itself took), else nginx's total.
+    try:
+        rt = float(ut.split(",")[-1].strip()) if ut and ut != "-" else float(rt)
+    except (TypeError, ValueError):
+        rt = None
+    return dict(
+        host=r.get("h", ""), ip=r.get("ip", ""), ts=ts, method=r.get("m", ""), uri=r.get("u", "/"),
+        status=int(r.get("s", 0)), nbytes=int(r.get("b", 0) or 0), rt=rt, ref=r.get("ref", ""),
+        ua=r.get("ua", ""), cc=r.get("cc", ""), ctype=(r.get("ct") or "").lower(),
+    )
+
+
+def _parse_combined(line):
+    m = COMBINED_RE.match(line)
+    if not m:
+        return None
+    try:
+        ts = datetime.strptime(m["t"], "%d/%b/%Y:%H:%M:%S %z").timestamp()
+    except ValueError:
+        return None
+    return dict(
+        host=None, ip=m["ip"], ts=ts, method=m["m"], uri=m["u"], status=int(m["s"]),
+        nbytes=0 if m["b"] == "-" else int(m["b"]), rt=None, ref=m["ref"], ua=m["ua"], cc="", ctype=None,
+    )
+
+
+def _read_from(path, pos):
+    """Return (complete lines, new position) starting at byte pos."""
+    with open(path, "rb") as f:
+        f.seek(pos)
+        data = f.read(MAX_READ)
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], pos
+    chunk = data[: end + 1]
+    return chunk.decode("utf-8", "replace").splitlines(), pos + len(chunk)
+
+
+def tail(path, fmt, fixed_app=None):
+    """Process whatever is new in path (following daily rotation to path.1)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return 0
+    cur = db.one("SELECT inode,pos FROM cursors WHERE path=?", (path,))
+    batches = []
+    if cur is None:
+        # First sight: take the rotated file too, so stats start with some history.
+        try:
+            st1 = os.stat(path + ".1")
+            batches.append((path + ".1", 0, st1.st_ino))
+        except OSError:
+            pass
+        batches.append((path, 0, st.st_ino))
+    elif cur["inode"] != st.st_ino:
+        try:
+            st1 = os.stat(path + ".1")
+            if st1.st_ino == cur["inode"]:
+                batches.append((path + ".1", cur["pos"], st1.st_ino))
+        except OSError:
+            pass
+        batches.append((path, 0, st.st_ino))
+    else:
+        pos = cur["pos"] if st.st_size >= cur["pos"] else 0
+        if st.st_size == pos:
+            return 0
+        batches.append((path, pos, st.st_ino))
+
+    parse = _parse_json if fmt == "json" else _parse_combined
+    hosts_of = {a["id"]: set(h.removeprefix("www.") for h in a["hosts"]) for a in config.apps()}
+    n = 0
+    agg = Agg()
+    for p, pos, ino in batches:
+        while True:
+            try:
+                lines, newpos = _read_from(p, pos)
+            except OSError:
+                break
+            for line in lines:
+                r = parse(line)
+                if not r:
+                    continue
+                app = fixed_app or config.app_for_host(r["host"]) or OTHER
+                agg.add(app, r["ts"], r["ip"], r["method"], r["uri"], r["status"], r["nbytes"], r["rt"],
+                        r["ref"], r["ua"], r["cc"], r["ctype"], hosts_of.get(app, set()))
+                n += 1
+            agg.flush()
+            if p == path:
+                db.conn().execute(
+                    "INSERT INTO cursors(path,inode,pos) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET inode=excluded.inode,pos=excluded.pos",
+                    (path, ino, newpos),
+                )
+            if newpos == pos or len(lines) == 0:
+                break
+            pos = newpos
+    return n
+
+
+def run_once():
+    n = tail(config.NGINX_JSON_LOG, "json")
+    for a in config.apps():
+        lg = a.get("log")
+        if lg and lg.get("path"):
+            n += tail(lg["path"], lg.get("format", "combined"), fixed_app=a["id"])
+    return n
+
+
+def record_event(app, name, path):
+    """A client-side event from the optional tracker (t.js): clicks and custom events."""
+    import time
+    agg = Agg()
+    day = config.local_day(time.time())
+    agg.top[(app, day, "event", name[:80])] += 1
+    if path:
+        agg.top[(app, day, "click", name[:60] + " · " + path[:100])] += 1
+    agg.flush()

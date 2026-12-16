@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AppDash · Sign in</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="login">
+  <form class="panel" method="post" action="/login" autocomplete="on">
+    <h1><img class="mark" src="/static/favicon.svg" alt=""> AppDash</h1>
+    <p>Server and app monitor. Admin access only.</p>
+    <label for="user">Username</label>
+    <input id="user" name="user" autocomplete="username" required autofocus>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+    <div class="err" id="err" role="alert"></div>
+  </form>
+</div>
+<script src="/static/login.js"></script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Set the AppDash admin password (and optionally the username).
+#   sudo /opt/appdash/bin/appdash-passwd            # prompts for a new password
+#   sudo /opt/appdash/bin/appdash-passwd --random   # generates one and prints it once
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ENV=appdash.env
+[ -f "$ENV" ] || { echo "No $ENV yet; run deploy.sh first." >&2; exit 1; }
+
+if [ "${1:-}" = "--random" ]; then
+  PW="$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20)"
+  SHOW=1
+else
+  read -r -s -p "New admin password (12+ characters): " PW; echo
+  read -r -s -p "Repeat: " PW2; echo
+  [ "$PW" = "$PW2" ] || { echo "Passwords differ." >&2; exit 1; }
+  SHOW=0
+fi
+[ ${#PW} -ge 12 ] || { echo "Use at least 12 characters." >&2; exit 1; }
+
+HASH="$(printf '%s\n' "$PW" | docker run --rm -i --network none appdash:latest python -m appdash.auth)"
+tmp="$(mktemp)"
+grep -v '^APPDASH_ADMIN_PASSWORD_HASH=' "$ENV" > "$tmp" || true
+printf "APPDASH_ADMIN_PASSWORD_HASH='%s'\n" "$HASH" >> "$tmp"
+install -m 600 "$tmp" "$ENV"; rm -f "$tmp"
+
+docker compose up -d app >/dev/null
+echo "Password updated; existing sessions are signed out."
+[ "$SHOW" = 1 ] && echo "New password for $(grep '^APPDASH_ADMIN_USER=' "$ENV" | cut -d= -f2): $PW"
+exit 0
