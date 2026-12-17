@@ -353,17 +353,19 @@
       var mem = running.reduce(function (s, c) { return s + (c.mem || 0); }, 0);
       var cpu = running.reduce(function (s, c) { return s + (c.cpu || 0); }, 0);
       var errRate = t.requests ? 100 * t.s5 / t.requests : 0;
+      var human = t.requests ? 100 * (t.requests - t.bots - t.susp) / t.requests : null;
       var up = a.health && a.health.uptime != null ? pct(100 * a.health.uptime, a.health.uptime < 1 ? 2 : 0) + " uptime" : "";
       var card = h('<button class="app" type="button"></button>');
       card.innerHTML =
         '<div class="head"><span class="dot" style="background:' + slot(a.slot) + '"></span><span class="name">' + esc(a.name) + "</span>" +
         '<span class="host">' + esc(a.hosts[0] || "") + "</span></div>" +
         '<div style="margin-top:6px">' + status(st[0], st[1]) + "</div>" +
-        '<div class="kpis"><div><b>' + compact(t.visitors) + "</b>visitors</div><div><b>" + compact(t.pageviews) + "</b>page views</div><div><b>" + compact(t.requests) + "</b>requests</div></div>" +
+        '<div class="kpis"><div><b>' + compact(t.visitors) + "</b>visitors</div><div><b>" + compact(t.pageviews) + "</b>page views</div><div><b>" + compact(t.requests) + "</b>requests (all)</div></div>" +
         spark(a.spark, slot(a.slot), { bars: true }) +
         '<div class="foot">' +
         (running.length || a.containers.length ? "<span>" + running.length + "/" + a.containers.length + " container" + (a.containers.length === 1 ? "" : "s") + " · " + pct(cpu, 1) + " CPU · " + bytes(mem) + "</span>" : "<span>No containers</span>") +
         (up ? "<span>" + up + "</span>" : "") +
+        (human != null ? "<span>" + pct(human) + " of requests from people</span>" : "") +
         (t.s5 ? "<span>" + pct(errRate, 1) + " 5xx</span>" : "") +
         (t.p95 != null ? "<span>p95 ≤ " + ms(t.p95) + "</span>" : "") +
         "</div>";
@@ -374,7 +376,7 @@
     if (d.other && d.other.requests) {
       frag.appendChild(h('<p class="note">' + compact(d.other.requests) + (d.other.requests === 1 ? " request" : " requests") + " in this period were for hostnames that belong to no app (scanners, direct IP hits); nginx refuses those.</p>"));
     }
-    frag.appendChild(h('<p class="note">Page views count successful HTML responses to real browsers; bots are left out. Visitors are counted per day without cookies, from a hash of IP address and browser with a salt that is replaced every day. The bars show page views per hour over the last 24 hours.</p>'));
+    frag.appendChild(h('<p class="note">Visitors and page views count people only: crawlers (bots that say so) and suspicious traffic (scanners, scripts posing as browsers) are left out. Requests include everything. Visitors are counted per day without cookies, from a hash of IP address and browser with a salt that is replaced every day. The bars show page views per hour over the last 24 hours.</p>'));
 
     // containers
     frag.appendChild(h("<h2>Containers <small>" + d.containers.length + " total</small></h2>"));
@@ -412,7 +414,9 @@
     tiles.innerHTML =
       tile("Visitors", compact(t.visitors), "unique per day, summed") +
       tile("Page views", compact(t.pageviews), t.visitors ? (t.pageviews / t.visitors).toFixed(1) + " per visitor" : "") +
-      tile("Requests", compact(t.requests), compact(t.bots) + " from bots · " + bytes(t.bytes) + " sent") +
+      tile("Requests", compact(t.requests), (t.requests ? pct(100 * (t.requests - t.bots - t.susp) / t.requests) + " from people · " : "") + bytes(t.bytes) + " sent") +
+      tile("Crawlers", compact(t.bots), compact(t.pv_bot) + " page views · bots that say so") +
+      tile("Suspicious", compact(t.susp), compact(t.pv_susp) + " page views · scanners, fake browsers") +
       tile("Server errors", errRate == null ? "–" : pct(errRate, 2), compact(t.s5) + " × 5xx · " + compact(t.s4) + " × 4xx") +
       tile("Response time", t.p95 != null ? "≤ " + ms(t.p95) : "–", t.rt_avg != null ? "p95 · average " + ms(t.rt_avg) : "p95 (not in this app's log)") +
       tile("Uptime", hs.uptime != null ? pct(100 * hs.uptime, hs.uptime < 1 ? 2 : 0) : "–", hs.checks ? compact(hs.checks) + " checks · avg " + ms(hs.avg_ms) : "no checks yet");
@@ -422,17 +426,22 @@
     var span = d.unit === "hour" ? 86400 : 30 * 86400;
     var col = function (k) { return b.map(function (r) { return r[k]; }); };
     var charts = h('<div class="charts" style="margin-top:10px"></div>');
-    charts.appendChild(chartPanel(d.unit === "hour" ? "Page views per hour" : "Page views per day", "",
-      [{ name: "Page views", color: slot(a.slot), values: col("pageviews") }], { x: xs, kind: "bar", unit: d.unit, span: span }));
+    charts.appendChild(chartPanel(d.unit === "hour" ? "Page views per hour, by source" : "Page views per day, by source", "",
+      [{ name: "People", color: "var(--s1)", values: col("pageviews") }, { name: "Suspicious", color: "var(--s2)", values: col("pv_susp") }, { name: "Crawlers", color: "var(--s3)", values: col("pv_bot") }],
+      { x: xs, kind: "stack", unit: d.unit, span: span }, true));
     charts.appendChild(chartPanel(d.unit === "hour" ? "New visitors per hour" : "Visitors per day", "",
       [{ name: "Visitors", color: slot(a.slot), values: col("visitors") }], { x: xs, kind: "bar", unit: d.unit, span: span }));
+    var people = b.map(function (r) { return Math.max(0, r.requests - r.bots - r.susp); });
+    charts.appendChild(chartPanel("Requests by source", "",
+      [{ name: "People", color: "var(--s1)", values: people }, { name: "Suspicious", color: "var(--s2)", values: col("susp") }, { name: "Crawlers", color: "var(--s3)", values: col("bots") }],
+      { x: xs, kind: "stack", unit: d.unit, span: span }, true));
     var ok = b.map(function (r) { return Math.max(0, r.requests - r.s4 - r.s5); });
     charts.appendChild(chartPanel("Requests by result", "",
       [{ name: "OK (2xx/3xx)", color: "var(--s1)", values: ok }, { name: "Client error (4xx)", color: "var(--s4)", values: col("s4") }, { name: "Server error (5xx)", color: "var(--s8)", values: col("s5") }],
       { x: xs, kind: "stack", unit: d.unit, span: span }, true));
-    charts.appendChild(chartPanel("Response time (p95)", "upper bound of the slowest 5%",
-      [{ name: "p95", color: slot(a.slot), values: col("p95") }], { x: xs, kind: "line", fmt: ms, unit: d.unit, span: span }));
     frag.appendChild(charts);
+    var p95panel = chartPanel("Response time (p95)", "upper bound of the slowest 5%",
+      [{ name: "p95", color: "var(--s1)", values: col("p95") }], { x: xs, kind: "line", fmt: ms, unit: d.unit, span: span });
 
     // health + containers
     var hx = d.health.series.map(function (r) { return r.t; });
@@ -448,7 +457,8 @@
     }
     var sspan = { "24h": 86400, "7d": 604800, "30d": 2592000 }[d.range];
     frag.appendChild(h("<h2>Health &amp; resources</h2>"));
-    var c2 = h('<div class="charts three"></div>');
+    var c2 = h('<div class="charts"></div>');
+    c2.appendChild(p95panel);
     c2.appendChild(chartPanel("Health check latency", a.health ? a.health.replace(/^https?:\/\//, "") : "not configured",
       [{ name: "Latency", color: "var(--s1)", values: d.health.series.map(function (r) { return r.ms; }) }], { x: hx, kind: "line", fmt: ms, span: sspan }));
     c2.appendChild(chartPanel("Container CPU", "", cser("cpu"), { x: cx, kind: "line", fmt: function (v) { return v.toFixed(v < 10 ? 1 : 0) + "%"; }, span: sspan }));
@@ -470,6 +480,12 @@
       topList("Browsers", tp.browser) + topList("Operating systems", tp.os) + topList("Devices", tp.device) +
       topList("Not found (404)", tp.notfound);
     frag.appendChild(lists);
+
+    frag.appendChild(h("<h2>Bots <small>left out of visitors and page views</small></h2>"));
+    var bl = h('<div class="lists"></div>');
+    bl.innerHTML = topList("Crawlers and tools", tp.bot) + topList("Suspicious, and why", tp.suspect);
+    frag.appendChild(bl);
+    frag.appendChild(h('<p class="note">Crawlers name themselves in their user agent (search engines, link previews, curl). Suspicious requests claim to be a browser but give themselves away: probing for config files, a browser version years out of date, or missing headers that every real browser sends (<code>Accept-Language</code>, <code>Sec-Fetch-Mode</code>; recorded for apps on the shared log, not for apps with their own log file).</p>'));
 
     frag.appendChild(h("<h2>Clicks &amp; events</h2>"));
     var ev = h('<div class="lists"></div>');

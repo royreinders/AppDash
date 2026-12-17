@@ -87,9 +87,11 @@ def containers():
 
 
 def _traffic_totals(app_ids, since):
-    out = {a: {"requests": 0, "pageviews": 0, "bots": 0, "s4": 0, "s5": 0, "bytes": 0, "visitors": 0,
+    out = {a: {"requests": 0, "pageviews": 0, "bots": 0, "susp": 0, "pv_bot": 0, "pv_susp": 0,
+               "s4": 0, "s5": 0, "bytes": 0, "visitors": 0,
                "p95": None, "rt_avg": None} for a in app_ids}
-    rows = db.q("SELECT app, SUM(requests) requests, SUM(pageviews) pageviews, SUM(bots) bots, SUM(s4) s4, "
+    rows = db.q("SELECT app, SUM(requests) requests, SUM(pageviews) pageviews, SUM(bots) bots, SUM(susp) susp, "
+                "SUM(pv_bot) pv_bot, SUM(pv_susp) pv_susp, SUM(s4) s4, "
                 "SUM(s5) s5, SUM(bytes) bytes, SUM(rt_sum) rt_sum, SUM(rt_n) rt_n, "
                 + ",".join("SUM(rt_b%d) rt_b%d" % (i, i) for i in range(7)) +
                 " FROM hourly WHERE hour>=? GROUP BY app", (since // 3600 * 3600,))
@@ -97,7 +99,7 @@ def _traffic_totals(app_ids, since):
         if r["app"] not in out:
             continue
         o = out[r["app"]]
-        for k in ("requests", "pageviews", "bots", "s4", "s5", "bytes"):
+        for k in ("requests", "pageviews", "bots", "susp", "pv_bot", "pv_susp", "s4", "s5", "bytes"):
             o[k] = r[k] or 0
         o["p95"] = _p95(r)
         o["rt_avg"] = round(1000 * r["rt_sum"] / r["rt_n"]) if r["rt_n"] else None
@@ -199,7 +201,7 @@ def app_detail(app_id, rng):
 
     first_day = config.local_day(since)
     tops = {}
-    for kind in ("path", "ref", "country", "browser", "os", "device", "notfound", "event", "click"):
+    for kind in ("path", "ref", "country", "browser", "os", "device", "notfound", "event", "click", "bot", "suspect"):
         tops[kind] = [dict(r) for r in db.q(
             "SELECT k, SUM(n) n FROM daily_top WHERE app=? AND kind=? AND day>=? GROUP BY k ORDER BY n DESC LIMIT 12",
             (app_id, kind, first_day))]
@@ -232,6 +234,7 @@ def app_detail(app_id, rng):
 def _bucket(key, r, visitors):
     if r is None:
         return {"t": key, "requests": 0, "pageviews": 0, "visitors": visitors, "s4": 0, "s5": 0, "bots": 0,
-                "bytes": 0, "p95": None}
+                "susp": 0, "pv_bot": 0, "pv_susp": 0, "bytes": 0, "p95": None}
     return {"t": key, "requests": r["requests"], "pageviews": r["pageviews"], "visitors": visitors,
-            "s4": r["s4"], "s5": r["s5"], "bots": r["bots"], "bytes": r["bytes"], "p95": _p95(r)}
+            "s4": r["s4"], "s5": r["s5"], "bots": r["bots"], "susp": r["susp"] or 0, "pv_bot": r["pv_bot"] or 0,
+            "pv_susp": r["pv_susp"] or 0, "bytes": r["bytes"], "p95": _p95(r)}

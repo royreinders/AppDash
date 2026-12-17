@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS health (
 -- Web traffic per app per UTC hour (hour = epoch seconds at the start of the hour).
 CREATE TABLE IF NOT EXISTS hourly (
   app TEXT, hour INTEGER,
+  -- pageviews counts humans only; bots = self-declared crawlers/tools, susp = suspicious traffic
   requests INTEGER DEFAULT 0, pageviews INTEGER DEFAULT 0, bots INTEGER DEFAULT 0,
+  susp INTEGER DEFAULT 0, pv_bot INTEGER DEFAULT 0, pv_susp INTEGER DEFAULT 0,
   bytes INTEGER DEFAULT 0,
   s2 INTEGER DEFAULT 0, s3 INTEGER DEFAULT 0, s4 INTEGER DEFAULT 0, s5 INTEGER DEFAULT 0,
   rt_sum REAL DEFAULT 0, rt_n INTEGER DEFAULT 0,
@@ -59,7 +61,8 @@ CREATE TABLE IF NOT EXISTS visitors (
 );
 CREATE TABLE IF NOT EXISTS salts (day TEXT PRIMARY KEY, salt TEXT);
 
--- Top-N style counters per local day: kind = path | ref | country | browser | os | device | notfound | event
+-- Top-N style counters per local day:
+-- kind = path | ref | country | browser | os | device | notfound | event | click | bot (crawler name) | suspect (reason)
 CREATE TABLE IF NOT EXISTS daily_top (
   app TEXT, day TEXT, kind TEXT, k TEXT, n INTEGER DEFAULT 0,
   PRIMARY KEY (app, day, kind, k)
@@ -82,9 +85,19 @@ def conn() -> sqlite3.Connection:
     return c
 
 
+SCHEMA_VERSION = 2
+
+
 def init():
+    """Create tables; returns True when the traffic counting rules changed and stats need a rebuild."""
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn().executescript(SCHEMA)
+    c = conn()
+    c.executescript(SCHEMA)
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(hourly)")}
+    for col in ("susp", "pv_bot", "pv_susp"):
+        if col not in cols:
+            c.execute("ALTER TABLE hourly ADD COLUMN %s INTEGER DEFAULT 0" % col)
+    return int(kv_get("schema_version", "1")) < SCHEMA_VERSION
 
 
 def q(sql, args=()):

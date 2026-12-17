@@ -26,7 +26,11 @@ nginx (host) ── every server block without its own access_log ──> /var/l
 
 - Apps that keep their own nginx `access_log` (Posturaly) are read from that file instead
   (`"log"` in `config/apps.json`, nginx `combined` format: no timings or countries there).
-- Page views = `GET` 200 HTML responses to non-bot user agents; vulnerability probes are filtered out.
+- Traffic is split three ways: **people**, **crawlers** (user agent names a bot or tool) and **suspicious**
+  (vulnerability probes, no user agent, browser versions years out of date, or a browser user agent without
+  the `Accept-Language` / `Sec-Fetch-Mode` headers every real browser sends). Visitors and page views count
+  people only; requests count everything. Rules live in `classify()` in `appdash/weblogs.py`; when they
+  change, bump `SCHEMA_VERSION` in `db.py` and the stats are recounted from the logs on disk at startup.
 - Visitors = distinct `sha256(daily salt + app + user agent + IP)` per day. Salts older than a day are
   deleted, so visitors cannot be followed across days; IPs and user agents are never stored.
 - Retention: host samples 31 days, container samples 14 days, hourly traffic 400 days, top lists 95 days.

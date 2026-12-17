@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import time
 from collections import defaultdict
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -21,7 +22,8 @@ from . import config, db
 BOT_RE = re.compile(
     r"bot|crawl|spider|slurp|curl|wget|python|go-http|java/|okhttp|libwww|httpclient|headless|"
     r"monitor|uptime|preview|scan|zgrab|masscan|nmap|nikto|facebookexternalhit|lighthouse|"
-    r"axios|node-fetch|undici|ahrefs|semrush|mj12|dataforseo|bytespider|gptbot|claude|^-?$",
+    r"axios|node-fetch|undici|ahrefs|semrush|mj12|dataforseo|bytespider|gptbot|claudebot|"
+    r"expanse|censys|palo alto|l9scan|leakix|httpx|aiohttp",
     re.I,
 )
 COMBINED_RE = re.compile(
@@ -35,6 +37,75 @@ PROBE_RE = re.compile(
     r"wp-|wordpress|phpmyadmin|/cgi-bin|/vendor/|/actuator|/telescope|/debug|/console|/admin/config|/server-status",
     re.I,
 )
+# Crawlers and tools that say what they are, by name (for the "Crawlers" list).
+BOT_NAME_RE = re.compile(r"(\w[\w.-]*?(?:bot|spider|crawler|scanner|Scan))\b|"
+                         r"(curl|wget|python-requests|python-urllib|aiohttp|httpx|Go-http-client|okhttp|Java|libwww-perl|"
+                         r"node-fetch|axios|undici|HeadlessChrome|facebookexternalhit|zgrab|masscan|Nmap|Nikto|"
+                         r"Lighthouse|Expanse|CensysInspect|Palo Alto|Uptime[\w-]*|Monitor[\w-]*)", re.I)
+# "Mozilla/5.0 (compatible; Name/1.0; +url)": only crawlers (and Internet Explorer) use this form.
+COMPAT_RE = re.compile(r"\(compatible; ([^;/)]+)")
+VER_RE = re.compile(r"(Chrome|CriOS|Firefox|FxiOS)/(\d+)|Version/(\d+)[.\d]* (?:Mobile/\S+ )?Safari/")
+
+
+def _current_chrome():
+    """Chrome and Firefox ship a major version every four weeks; Chrome 120 came out on 2023-12-05."""
+    return 120 + int((time.time() - 1701734400) // (28 * 86400))
+
+
+def outdated(ua):
+    """True for browser versions so old that real people almost never still run them: Chrome and
+    Firefox update themselves, so a version more than a year (Chrome) or two years (Firefox, with
+    its long-term releases) behind is nearly always a script with a copied user agent."""
+    m = VER_RE.search(ua)
+    if not m:
+        return False
+    cur = _current_chrome()
+    if m.group(1):
+        v = int(m.group(2))
+        if m.group(1) in ("Chrome", "CriOS"):
+            return v < cur - 13
+        return v < cur - 26
+    return int(m.group(3)) < 15  # Safari before 15 (2021)
+
+
+def classify(ua, path, al, sfm):
+    """('human'|'bot'|'suspect', label). al / sfm are the Accept-Language and Sec-Fetch-Mode headers,
+    None when the log format does not record them."""
+    if not ua or ua == "-":
+        return "suspect", "No user agent"
+    compat = COMPAT_RE.search(ua)
+    if BOT_RE.search(ua) or (compat and "MSIE" not in ua and "Trident" not in ua):
+        m = BOT_NAME_RE.search(ua)
+        if m:
+            name = m.group(1) or m.group(2)
+        elif compat:
+            name = compat.group(1).strip()
+        else:
+            name = ua.split("/")[0].split(" ")[0]
+        return "bot", name[:40]
+    if PROBE_RE.search(path):
+        return "suspect", "Vulnerability probe"
+    if not ua.startswith("Mozilla/5.0"):
+        return "suspect", "Not a browser"
+    if outdated(ua):
+        return "suspect", "Outdated browser version"
+    if al is not None and not al:
+        return "suspect", "No Accept-Language header"
+    if sfm is not None and not sfm and _sends_sec_fetch(ua):
+        return "suspect", "No Sec-Fetch headers"
+    return "human", None
+
+
+def _sends_sec_fetch(ua):
+    """Chrome 76+, Firefox 90+ and Safari 16.4+ send Sec-Fetch-* on every request."""
+    m = VER_RE.search(ua)
+    if not m:
+        return False
+    if m.group(1):
+        return int(m.group(2)) >= (76 if m.group(1) in ("Chrome", "CriOS") else 90)
+    return int(m.group(3)) >= 17
+
+
 RT_EDGES = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 MAX_READ = 32 * 1024 * 1024
 OTHER = "_other"  # traffic for hostnames that belong to no registered app (scanners, IP hits)
@@ -102,12 +173,14 @@ class Agg:
             self.salts[day] = s
         return s
 
-    def add(self, app, ts, ip, method, uri, status, nbytes, rt, ref, ua, cc, ctype, own_hosts):
+    def add(self, app, r, own_hosts):
+        ts, status, ua = r["ts"], r["status"], r["ua"] or ""
         hour = int(ts) // 3600 * 3600
         h = self.hourly[(app, hour)]
         h["requests"] += 1
-        h["bytes"] += nbytes
+        h["bytes"] += r["nbytes"]
         h["s%d" % min(max(status // 100, 2), 5)] += 1
+        rt = r["rt"]
         if rt is not None:
             h["rt_sum"] += rt
             h["rt_n"] += 1
@@ -121,23 +194,29 @@ class Agg:
         mn[0] += 1
         if app == OTHER:
             return
-        path = uri.split("?", 1)[0][:200] or "/"
-        bot = bool(BOT_RE.search(ua or "-")) or bool(PROBE_RE.search(path))
-        if bot:
-            h["bots"] += 1
-            return
+        path = r["uri"].split("?", 1)[0][:200] or "/"
         day = config.local_day(ts)
-        if status == 404:
-            self.top[(app, day, "notfound", path)] += 1
-        if ctype is not None:
-            is_page = ctype.startswith("text/html")
+        if r["ctype"] is not None:
+            is_page = r["ctype"].startswith("text/html")
         else:
             is_page = not STATIC_RE.search(path) and not path.startswith(("/api/", "/_next/", "/assets/"))
-        if method != "GET" or status != 200 or not is_page:
+        is_page = is_page and r["method"] == "GET" and status == 200
+
+        kind, label = classify(ua, path, r.get("al"), r.get("sfm"))
+        if kind != "human":
+            h["bots" if kind == "bot" else "susp"] += 1
+            if is_page:
+                h["pv_bot" if kind == "bot" else "pv_susp"] += 1
+            self.top[(app, day, "bot" if kind == "bot" else "suspect", label)] += 1
+            return
+        if status == 404:
+            self.top[(app, day, "notfound", path)] += 1
+        if not is_page:
             return
         h["pageviews"] += 1
         mn[1] += 1
         self.top[(app, day, "path", path)] += 1
+        ref = r["ref"]
         if ref and ref != "-":
             try:
                 rh = (urlsplit(ref).hostname or "").lower()
@@ -147,13 +226,14 @@ class Agg:
                 rh = rh[4:]
             if rh and rh not in own_hosts:
                 self.top[(app, day, "ref", rh)] += 1
+        cc = r["cc"]
         if cc and len(cc) == 2 and cc not in ("XX", "T1"):
             self.top[(app, day, "country", cc.upper())] += 1
-        b, o, d = ua_parts(ua or "")
+        b, o, d = ua_parts(ua)
         self.top[(app, day, "browser", b)] += 1
         self.top[(app, day, "os", o)] += 1
         self.top[(app, day, "device", d)] += 1
-        ipkey = "%s|%s|%s|%s" % (self.salt(day), app, ua or "-", ip)
+        ipkey = "%s|%s|%s|%s" % (self.salt(day), app, ua or "-", r["ip"])
         self.visitors.add((app, day, hour, hashlib.sha256(ipkey.encode()).hexdigest()[:20]))
 
     def flush(self):
@@ -208,6 +288,8 @@ def _parse_json(line):
         host=r.get("h", ""), ip=r.get("ip", ""), ts=ts, method=r.get("m", ""), uri=r.get("u", "/"),
         status=int(r.get("s", 0)), nbytes=int(r.get("b", 0) or 0), rt=rt, ref=r.get("ref", ""),
         ua=r.get("ua", ""), cc=r.get("cc", ""), ctype=(r.get("ct") or "").lower(),
+        # Older lines lack these keys: None means "not recorded", "" means "not sent".
+        al=r.get("al"), sfm=r.get("sfm"),
     )
 
 
@@ -222,6 +304,7 @@ def _parse_combined(line):
     return dict(
         host=None, ip=m["ip"], ts=ts, method=m["m"], uri=m["u"], status=int(m["s"]),
         nbytes=0 if m["b"] == "-" else int(m["b"]), rt=None, ref=m["ref"], ua=m["ua"], cc="", ctype=None,
+        al=None, sfm=None,
     )
 
 
@@ -282,8 +365,7 @@ def tail(path, fmt, fixed_app=None):
                 if not r:
                     continue
                 app = fixed_app or config.app_for_host(r["host"]) or OTHER
-                agg.add(app, r["ts"], r["ip"], r["method"], r["uri"], r["status"], r["nbytes"], r["rt"],
-                        r["ref"], r["ua"], r["cc"], r["ctype"], hosts_of.get(app, set()))
+                agg.add(app, r, hosts_of.get(app, set()))
                 n += 1
             agg.flush()
             if p == path:
@@ -294,6 +376,51 @@ def tail(path, fmt, fixed_app=None):
             if newpos == pos or len(lines) == 0:
                 break
             pos = newpos
+    return n
+
+
+def _ingest_file(path, fmt, fixed_app=None):
+    """Read one whole (possibly gzipped) rotated log; used by rebuild()."""
+    import gzip
+    parse = _parse_json if fmt == "json" else _parse_combined
+    hosts_of = {a["id"]: set(h.removeprefix("www.") for h in a["hosts"]) for a in config.apps()}
+    opener = gzip.open if path.endswith(".gz") else open
+    agg, n = Agg(), 0
+    with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            r = parse(line)
+            if not r:
+                continue
+            app = fixed_app or config.app_for_host(r["host"]) or OTHER
+            agg.add(app, r, hosts_of.get(app, set()))
+            n += 1
+            if n % 5000 == 0:
+                agg.flush()
+    agg.flush()
+    return n
+
+
+def rebuild():
+    """Recount all traffic statistics from the logs still on disk (after the counting rules change).
+    Client-side events and clicks are kept: they are not in the logs."""
+    c = db.conn()
+    c.execute("BEGIN")
+    for t in ("hourly", "minute", "visitors", "cursors"):
+        c.execute("DELETE FROM " + t)
+    c.execute("DELETE FROM daily_top WHERE kind NOT IN ('event','click')")
+    c.execute("COMMIT")
+    sources = [(config.NGINX_JSON_LOG, "json", None)]
+    for a in config.apps():
+        lg = a.get("log")
+        if lg and lg.get("path"):
+            sources.append((lg["path"], lg.get("format", "combined"), a["id"]))
+    n = 0
+    for path, fmt, app in sources:
+        for i in range(14, 1, -1):  # oldest first: .14.gz ... .2.gz (.1 and the live file come via tail)
+            for p in (path + ".%d.gz" % i, path + ".%d" % i):
+                if os.path.exists(p):
+                    n += _ingest_file(p, fmt, app)
+        n += tail(path, fmt, app)
     return n
 
 

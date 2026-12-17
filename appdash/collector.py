@@ -243,7 +243,11 @@ def errors():
 
 
 def loop():
-    db.init()
+    if db.init():
+        t0 = time.time()
+        n = weblogs.rebuild()
+        db.kv_set("schema_version", str(db.SCHEMA_VERSION))
+        print("traffic statistics rebuilt from %d log lines in %.1f s" % (n, time.time() - t0), flush=True)
     last = {"sys": 0, "c": 0, "h": 0, "logs": 0, "purge": 0}
     while True:
         now = time.time()

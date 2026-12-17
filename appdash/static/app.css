@@ -81,7 +81,7 @@ h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; color: var
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 
 /* ── stat tiles ── */
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 .tile { padding: 12px 14px 10px; position: relative; }
 .tile .label { color: var(--ink-2); font-size: 12px; }
 .tile .value { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin-top: 2px; }
