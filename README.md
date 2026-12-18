@@ -62,6 +62,11 @@ sudo bin/appdash-passwd --random          # generate one and print it
 docker compose ps | logs -f app | restart
 ```
 
+An app can also expose its own anonymous daily counters (`"stats"` in `config/apps.json`, Posturaly's
+`/api/admin/stats` format, read with a Bearer token that `deploy.sh` copies from the app's env file).
+For Posturaly this adds an **Engagement** section: monitoring sessions, minutes monitored, session
+lengths and returning users.
+
 To track a new app, add it to `config/apps.json` (`id`, `name`, `hosts`, `compose`, `health`).
 Traffic for its hostnames is picked up automatically if its nginx server block has no `access_log` of its own.
 

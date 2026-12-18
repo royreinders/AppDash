@@ -1,5 +1,8 @@
 """JSON endpoints behind the admin login."""
+import json
+import os
 import time
+import urllib.request
 from datetime import datetime, timedelta
 
 from . import collector, config, db, weblogs
@@ -228,7 +231,42 @@ def app_detail(app_id, rng):
         "containers": [c for c in cs if a.get("compose") and c["project"] == a["compose"]],
         "container_series": cser,
         "snippet": '<script defer src="%s/t.js" data-app="%s"></script>' % (config.PUBLIC_URL, app_id),
+        "inapp": _inapp(a, rng),
     }
+
+
+_inapp_cache = {}
+
+
+def _inapp(a, rng):
+    """The app's own anonymous counters (e.g. Posturaly's session lengths), if it exposes them."""
+    st = a.get("stats")
+    if not st or not st.get("url"):
+        return None
+    days = {"24h": 1, "7d": 7, "30d": 30}[rng]
+    key = (a["id"], days)
+    hit = _inapp_cache.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    token = os.environ.get(st.get("token_env", ""), "")
+    if not token:
+        return {"error": "No token: set %s in appdash.env (deploy.sh copies it)" % st.get("token_env")}
+    try:
+        req = urllib.request.Request("%s?days=%d" % (st["url"], days),
+                                     headers={"Authorization": "Bearer " + token, "User-Agent": "AppDash/1"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return {"error": "The app answered HTTP %d" % e.code}
+    except Exception as e:
+        return {"error": str(getattr(e, "reason", e))[:200]}
+    totals = {}
+    for d in data.get("days", []):
+        for k, v in d["counts"].items():
+            totals[k] = totals.get(k, 0) + (v or 0)
+    out = {"days": data.get("days", []), "totals": totals, "allTime": data.get("allTime", {})}
+    _inapp_cache[key] = (time.time(), out)
+    return out
 
 
 def _bucket(key, r, visitors):

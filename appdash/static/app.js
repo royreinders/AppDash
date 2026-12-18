@@ -400,6 +400,39 @@
     }).join("") + "</ol>" : '<div class="none">Nothing yet</div>') + "</section>";
   }
 
+  // The app's own anonymous counters (Posturaly: how long people monitor).
+  var LENGTHS = [["session_lt1", "Under 1 min"], ["session_1_5", "1–5 min"], ["session_5_20", "5–20 min"],
+    ["session_20_60", "20–60 min"], ["session_60p", "Over an hour"]];
+  var OTHER_COUNTERS = { trial_start: "Trial starts", demo_start: "…from the homepage demo", account_start: "Account starts",
+    trial_end: "Trials used up", guest_new: "New guests", signup: "Sign-ups", visitors: "Visitors (counted in the app)",
+    pageviews: "Page views (counted in the app)" };
+  function engagement(ia, range) {
+    var wrap = document.createElement("div");
+    wrap.appendChild(h("<h2>Engagement <small>from the app's own counters · days in UTC</small></h2>"));
+    if (ia.error) { wrap.appendChild(h('<p class="note">Could not read the app\'s counters: ' + esc(ia.error) + "</p>")); return wrap; }
+    var t = ia.totals, n = t.session_end || 0, secs = t.monitor_seconds || 0;
+    var tiles = h('<div class="tiles"></div>');
+    tiles.innerHTML =
+      tile("Sessions timed", compact(n), "from Start to Stop") +
+      tile("Time monitored", secs >= 3600 ? (secs / 3600).toFixed(1) + "<small>hours</small>" : Math.round(secs / 60) + "<small>min</small>", "all sessions together") +
+      tile("Average session", !n ? "–" : secs / n < 60 ? Math.round(secs / n) + "<small>sec</small>" : dur(secs / n), n ? "per timed session" : "no sessions yet") +
+      tile("Returning", compact(t.returning_start || 0), "starts by people first seen on an earlier day");
+    wrap.appendChild(tiles);
+    var row = h('<div class="lists" style="margin-top:10px"></div>');
+    row.innerHTML = topList("Session length", LENGTHS.map(function (l) { return { k: l[1], n: t[l[0]] || 0 }; })) +
+      topList("Other app counters", Object.keys(OTHER_COUNTERS).filter(function (k) { return t[k] != null; }).map(function (k) { return { k: OTHER_COUNTERS[k], n: t[k] }; }));
+    wrap.appendChild(row);
+    if (range !== "24h" && ia.days.length > 1) {
+      var xs = ia.days.map(function (x) { return x.day; });
+      var c = h('<div class="charts" style="margin-top:10px"></div>');
+      c.appendChild(chartPanel("Minutes monitored per day", "", [{ name: "Minutes", color: "var(--s1)", values: ia.days.map(function (x) { return Math.round((x.counts.monitor_seconds || 0) / 60); }) }], { x: xs, kind: "bar", unit: "day", span: 30 * 86400 }));
+      c.appendChild(chartPanel("Monitoring sessions per day", "", [{ name: "Sessions", color: "var(--s1)", values: ia.days.map(function (x) { return x.counts.session_end || 0; }) }], { x: xs, kind: "bar", unit: "day", span: 30 * 86400 }));
+      wrap.appendChild(c);
+    }
+    wrap.appendChild(h('<p class="note">Sessions are timed by the app\'s server from Start to Stop (or closing the tab); only daily totals are stored, nothing per person. Counting started on the day this was deployed, so earlier days show no sessions.</p>'));
+    return wrap;
+  }
+
   function renderApp(d) {
     var a = d.app, t = d.totals, b = d.buckets;
     var frag = document.createDocumentFragment();
@@ -456,6 +489,7 @@
       });
     }
     var sspan = { "24h": 86400, "7d": 604800, "30d": 2592000 }[d.range];
+    if (d.inapp) frag.appendChild(engagement(d.inapp, d.range));
     frag.appendChild(h("<h2>Health &amp; resources</h2>"));
     var c2 = h('<div class="charts"></div>');
     c2.appendChild(p95panel);

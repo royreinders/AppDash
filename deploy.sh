@@ -22,6 +22,30 @@ if [ ! -f appdash.env ]; then
 fi
 chmod 600 appdash.env
 
+# Tokens for apps' own stats endpoints (config/apps.json "stats.token_from": "file:KEY"),
+# copied from that app's env file so the token only has to exist in one place.
+python3 - <<'PY'
+import json, re
+apps = json.load(open("config/apps.json"))["apps"]
+env = open("appdash.env").read()
+for a in apps:
+    st = a.get("stats") or {}
+    src, name = st.get("token_from"), st.get("token_env")
+    if not (src and name):
+        continue
+    path, key = src.rsplit(":", 1)
+    try:
+        m = re.search(r"^%s=(.+)$" % re.escape(key), open(path).read(), re.M)
+    except OSError:
+        m = None
+    if not m:
+        print("note: no %s in %s yet; %s engagement stats stay off" % (key, path, a["id"]))
+        continue
+    line = "%s=%s" % (name, m.group(1).strip())
+    env = re.sub(r"^%s=.*$" % re.escape(name), line, env, flags=re.M) if re.search(r"^%s=" % re.escape(name), env, re.M) else env.rstrip("\n") + "\n" + line + "\n"
+open("appdash.env", "w").write(env)
+PY
+
 # 2. Image + containers.
 docker compose build --pull app
 if [ "$FIRST" = 1 ]; then
