@@ -41,7 +41,11 @@
       ],
       "compose": "pixisort",
       "health": "http://127.0.0.1:3020/",
-      "url": "https://pixisort.com"
+      "url": "https://pixisort.com",
+      "log": {
+        "path": "/var/log/nginx/pixisort/access.log",
+        "format": "combined"
+      }
     },
     {
       "id": "appdash",
