@@ -224,6 +224,7 @@ def purge():
     c.execute("DELETE FROM daily_top WHERE day < ?", (old_day,))
     c.execute("DELETE FROM visitors WHERE day < ?", (old_day,))
     c.execute("DELETE FROM actions WHERE day < ?", (old_day,))
+    c.execute("DELETE FROM feedback WHERE day < ?", (old_day,))
     # Yesterday's salt is kept for late log lines; older ones are destroyed.
     c.execute("DELETE FROM salts WHERE day < ?", (config.local_day(now - 86400),))
 

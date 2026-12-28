@@ -368,6 +368,7 @@
         (up ? "<span>" + up + "</span>" : "") +
         (human != null ? "<span>" + pct(human) + " of requests from people</span>" : "") +
         (u.referred ? "<span>" + compact(u.referred) + " via links</span>" : "") +
+        (a.feedback && a.feedback.people ? "<span>Feedback: " + a.feedback.answers.map(function (x) { return compact(x.n) + " " + esc(x.label.toLowerCase()); }).join(" · ") + "</span>" : "") +
         (t.s5 ? "<span>" + pct(errRate, 1) + " 5xx</span>" : "") +
         (t.p95 != null ? "<span>p95 ≤ " + ms(t.p95) + "</span>" : "") +
         "</div>";
@@ -463,7 +464,25 @@
         { x: xs, kind: "bar", unit: d.unit, span: d.unit === "hour" ? 86400 : 30 * 86400 }));
       wrap.appendChild(c);
     }
+    if (d.feedback) wrap.appendChild(feedback(d.feedback));
     wrap.appendChild(h('<p class="note">An action is a request to the app that only happens when someone uses it (creating a design, starting the camera), matched on method and path; the ones marked <span class="key">use</span> count as using the app. People are counted per day with the same salted hash as visitors, and crawlers and suspicious traffic are left out. Your own use counts too. "Via links" counts page views whose referring page is another site, or whose URL carries <code>?utm_source=</code>, <code>?ref=</code> or <code>?source=</code>: tag links you share (<code>?ref=reddit</code>) to see them here, since many apps and sites send no referrer.</p>'));
+    return wrap;
+  }
+
+  // Answers from the app's feedback button.
+  function feedback(fb) {
+    var wrap = document.createElement("div");
+    wrap.appendChild(h('<h3 class="sub">' + esc(fb.question) + " <small>" + compact(fb.people) + (fb.people === 1 ? " answer" : " answers") + "</small></h3>"));
+    var row = h('<div class="lists"></div>');
+    var total = fb.answers.reduce(function (s, x) { return s + x.n; }, 0);
+    row.innerHTML = topList("Answers", fb.answers.map(function (x) { return { k: x.label + (total ? " · " + pct(100 * x.n / total) : ""), n: x.n }; })) +
+      (fb.extra_label ? topList(fb.extra_label, fb.extra) : "");
+    var cm = '<section class="panel list comments"><h3>Comments</h3>' + (fb.comments.length ? "<ul>" + fb.comments.map(function (c) {
+      return '<li><div class="meta"><span class="key">' + esc(c.answer) + "</span>" + (c.extra ? " " + esc(c.extra) + (fb.extra_label ? " " + esc(fb.extra_label.toLowerCase()) : "") : "") +
+        " · " + esc(new Date(c.ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })) + "</div><p>" + esc(c.comment) + "</p></li>";
+    }).join("") + "</ul>" : '<div class="none">No comments yet</div>') + "</section>";
+    row.appendChild(h(cm));
+    wrap.appendChild(row);
     return wrap;
   }
 

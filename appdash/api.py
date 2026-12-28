@@ -157,6 +157,33 @@ def _used_series(a, rng, since, start):
     return {r["b"]: r["n"] for r in rows}
 
 
+def _feedback(a, since):
+    """Answers from the app's feedback button: tally (last answer per person per day), extras, comments."""
+    fb = a.get("feedback")
+    if not fb:
+        return None
+    labels = fb.get("answers") or {}
+    last = ("SELECT f.* FROM feedback f WHERE f.app=? AND f.ts>=? AND f.rowid = (SELECT g.rowid FROM feedback g "
+            "WHERE g.app=f.app AND g.day=f.day AND g.v=f.v ORDER BY g.ts DESC, g.rowid DESC LIMIT 1)")
+    rows = db.q(last, (a["id"], since))
+    tally = {k: 0 for k in labels}
+    extra = {}
+    for r in rows:
+        tally[r["answer"]] = tally.get(r["answer"], 0) + 1
+        if r["extra"]:
+            extra[r["extra"]] = extra.get(r["extra"], 0) + 1
+    comments = [dict(ts=r["ts"], answer=labels.get(r["answer"], r["answer"]), extra=r["extra"], comment=r["comment"])
+                for r in db.q("SELECT ts, answer, extra, comment FROM feedback WHERE app=? AND ts>=? AND comment!='' "
+                              "ORDER BY ts DESC LIMIT 100", (a["id"], since))]
+    return {
+        "question": fb.get("question", "Feedback"), "extra_label": fb.get("extra_label", ""),
+        "people": len(rows),
+        "answers": [{"k": k, "label": labels.get(k, k), "n": n} for k, n in tally.items()],
+        "extra": sorted(({"k": k, "n": n} for k, n in extra.items()), key=lambda x: -x["n"]),
+        "comments": comments,
+    }
+
+
 def _health_summary(since):
     res = {}
     for r in db.q("SELECT app, AVG(ok) up, AVG(ms) ms, COUNT(*) n FROM health WHERE ts>=? GROUP BY app", (since,)):
@@ -197,6 +224,7 @@ def overview(rng):
             "health": health.get(a["id"]), "has_health": bool(a.get("health")),
             "traffic": totals[a["id"]], "spark": spark[a["id"]], "containers": mine,
             "usage": usage[a["id"]],
+            "feedback": _feedback(a, since),
         })
     known = {a.get("compose") for a in apps}
     errs = collector.errors()
@@ -282,6 +310,7 @@ def app_detail(app_id, rng):
         "snippet": '<script defer src="%s/t.js" data-app="%s"></script>' % (config.PUBLIC_URL, app_id),
         "inapp": _inapp(a, rng),
         "usage": _usage([a], since)[app_id],
+        "feedback": _feedback(a, since),
     }
 
 

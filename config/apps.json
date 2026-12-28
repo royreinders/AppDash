@@ -1,5 +1,5 @@
 {
-  "_help": "The apps AppDash tracks. Edits apply within a minute, no restart needed. Fields: id (short, used in URLs and the tracking snippet), name, hosts (nginx server_names; traffic for these counts toward the app), compose (Docker Compose project name), health (URL checked every minute from the server; redirects count as up), url (link in the dashboard), log (optional: an app's own nginx access log in 'combined' format, for apps whose server block sets its own access_log). stats (optional): the app's own anonymous daily counters, in Posturaly's /api/admin/stats format: url, token_env (env var in appdash.env holding the Bearer token) and token_from (file:KEY that deploy.sh copies the token from). actions (optional): requests that mean someone used the app, as {label, method (default GET), path (regex on the path, no query), key (true: counts as \"used it\"), note}; only requests from people with a status below 400 count. Changing them recounts them over the logs already read.",
+  "_help": "The apps AppDash tracks. Edits apply within a minute, no restart needed. Fields: id (short, used in URLs and the tracking snippet), name, hosts (nginx server_names; traffic for these counts toward the app), compose (Docker Compose project name), health (URL checked every minute from the server; redirects count as up), url (link in the dashboard), log (optional: an app's own nginx access log in 'combined' format, for apps whose server block sets its own access_log). stats (optional): the app's own anonymous daily counters, in Posturaly's /api/admin/stats format: url, token_env (env var in appdash.env holding the Bearer token) and token_from (file:KEY that deploy.sh copies the token from). actions (optional): requests that mean someone used the app, as {label, method (default GET), path (regex on the path, no query), key (true: counts as \"used it\"), note}; only requests from people with a status below 400 count. Changing them recounts them over the logs already read. feedback (optional): an nginx log of the app's feedback button (POST with the answer in the query): log, format, question, answer_param, answers (value: label), extra_param + extra_label (e.g. a photo-count bucket), comment_param.",
   "apps": [
     {
       "id": "posturaly",
@@ -114,7 +114,20 @@
           "label": "Read a guide",
           "path": "^/guides/.+\\.html$"
         }
-      ]
+      ],
+      "feedback": {
+        "log": "/var/log/nginx/pixisort/feedback.log",
+        "format": "combined",
+        "question": "Did Pixisort help?",
+        "answer_param": "a",
+        "answers": {
+          "yes": "Yes",
+          "no": "Not really"
+        },
+        "extra_param": "n",
+        "extra_label": "Photos sorted",
+        "comment_param": "t"
+      }
     },
     {
       "id": "appdash",

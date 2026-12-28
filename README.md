@@ -77,5 +77,9 @@ The **Usage** section on the app's page shows people and times per action, peopl
 day, and where visits came from: referring sites, plus `?utm_source=`, `?ref=` or `?source=` on the
 landing URL. Changing the list recounts it over the logs already read.
 
+An app with a feedback button that nginx logs (Pixisort's "Did Pixisort help?", `POST /feedback?a=yes|no&n=…&t=…`)
+can name that log under `"feedback"`: the Usage section then shows the answers (last one per person per day),
+the extra field (photos sorted) and the comments. Crawlers and scripts are left out.
+
 To record clicks in an app, add the snippet shown on its page in the dashboard and allow
 `https://dash.rndrs.com` in that app's CSP (`script-src` and `connect-src`).

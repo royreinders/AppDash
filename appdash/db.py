@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS actions (
   PRIMARY KEY (app, day, label, v)
 );
 
+-- Answers from an app's feedback button (apps.json "feedback"), read from its own nginx log.
+-- No IP address or user agent: v is the same salted daily hash as visitors (last answer per day wins).
+CREATE TABLE IF NOT EXISTS feedback (
+  app TEXT, ts INTEGER, day TEXT, v TEXT, answer TEXT, extra TEXT, comment TEXT
+);
+CREATE INDEX IF NOT EXISTS feedback_app_ts ON feedback(app, ts);
+
 -- Where the log tailers are.
 CREATE TABLE IF NOT EXISTS cursors (path TEXT PRIMARY KEY, inode INTEGER, pos INTEGER);
 

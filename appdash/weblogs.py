@@ -341,8 +341,9 @@ def _read_from(path, pos):
     return chunk.decode("utf-8", "replace").splitlines(), pos + len(chunk)
 
 
-def tail(path, fmt, fixed_app=None):
-    """Process whatever is new in path (following daily rotation to path.1)."""
+def tail(path, fmt, fixed_app=None, sink=None):
+    """Process whatever is new in path (following daily rotation to path.1). With sink, each parsed
+    line goes to sink(r) instead of the traffic counters."""
     try:
         st = os.stat(path)
     except OSError:
@@ -385,9 +386,12 @@ def tail(path, fmt, fixed_app=None):
                 r = parse(line)
                 if not r:
                     continue
+                n += 1
+                if sink:
+                    sink(r, agg)
+                    continue
                 app = fixed_app or config.app_for_host(r["host"]) or OTHER
                 agg.add(app, r, hosts_of.get(app, set()))
-                n += 1
             agg.flush()
             if p == path:
                 db.conn().execute(
@@ -525,12 +529,41 @@ def recount_actions():
     return n
 
 
+def _feedback_sink(a):
+    fb = a["feedback"]
+    answers = fb.get("answers") or {}
+    ap, cp, xp = fb.get("answer_param", "a"), fb.get("comment_param", "t"), fb.get("extra_param")
+
+    def sink(r, agg):
+        if r["method"] != "POST" or r["status"] >= 400 or "?" not in r["uri"]:
+            return
+        if classify(r["ua"] or "", "/", r.get("al"), r.get("sfm"))[0] != "human":
+            return
+        try:
+            q = {k: v[0] for k, v in parse_qs(r["uri"].split("?", 1)[1]).items()}
+        except ValueError:
+            return
+        ans = q.get(ap, "")
+        if ans not in answers:
+            return
+        day = config.local_day(r["ts"])
+        db.conn().execute(
+            "INSERT INTO feedback(app,ts,day,v,answer,extra,comment) VALUES(?,?,?,?,?,?,?)",
+            (a["id"], int(r["ts"]), day, agg.person(a["id"], day, r), ans,
+             (q.get(xp) or "")[:40] if xp else "", (q.get(cp) or "").strip()[:1000]),
+        )
+    return sink
+
+
 def run_once():
     n = tail(config.NGINX_JSON_LOG, "json")
     for a in config.apps():
         lg = a.get("log")
         if lg and lg.get("path"):
             n += tail(lg["path"], lg.get("format", "combined"), fixed_app=a["id"])
+        fb = a.get("feedback")
+        if fb and fb.get("log"):
+            n += tail(fb["log"], fb.get("format", "combined"), fixed_app=a["id"], sink=_feedback_sink(a))
     return n
 
 
