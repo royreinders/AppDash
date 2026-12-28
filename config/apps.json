@@ -1,5 +1,5 @@
 {
-  "_help": "The apps AppDash tracks. Edits apply within a minute, no restart needed. Fields: id (short, used in URLs and the tracking snippet), name, hosts (nginx server_names; traffic for these counts toward the app), compose (Docker Compose project name), health (URL checked every minute from the server; redirects count as up), url (link in the dashboard), log (optional: an app's own nginx access log in 'combined' format, for apps whose server block sets its own access_log). stats (optional): the app's own anonymous daily counters, in Posturaly's /api/admin/stats format: url, token_env (env var in appdash.env holding the Bearer token) and token_from (file:KEY that deploy.sh copies the token from).",
+  "_help": "The apps AppDash tracks. Edits apply within a minute, no restart needed. Fields: id (short, used in URLs and the tracking snippet), name, hosts (nginx server_names; traffic for these counts toward the app), compose (Docker Compose project name), health (URL checked every minute from the server; redirects count as up), url (link in the dashboard), log (optional: an app's own nginx access log in 'combined' format, for apps whose server block sets its own access_log). stats (optional): the app's own anonymous daily counters, in Posturaly's /api/admin/stats format: url, token_env (env var in appdash.env holding the Bearer token) and token_from (file:KEY that deploy.sh copies the token from). actions (optional): requests that mean someone used the app, as {label, method (default GET), path (regex on the path, no query), key (true: counts as \"used it\"), note}; only requests from people with a status below 400 count. Changing them recounts them over the logs already read.",
   "apps": [
     {
       "id": "posturaly",
@@ -19,7 +19,30 @@
         "url": "http://127.0.0.1:8787/api/admin/stats",
         "token_env": "POSTURALY_STATS_TOKEN",
         "token_from": "/opt/posturaly/api.env:STATS_TOKEN"
-      }
+      },
+      "actions": [
+        {
+          "label": "Opened the app",
+          "path": "^/app/?$"
+        },
+        {
+          "label": "Loaded the posture model",
+          "path": "^/app/models/.+\\.task$",
+          "key": true,
+          "note": "Downloaded when someone starts the camera"
+        },
+        {
+          "label": "Started monitoring",
+          "method": "POST",
+          "path": "^/api/usage/start$",
+          "key": true
+        },
+        {
+          "label": "Stopped monitoring",
+          "method": "POST",
+          "path": "^/api/usage/stop$"
+        }
+      ]
     },
     {
       "id": "furnelli",
@@ -29,7 +52,41 @@
       ],
       "compose": "furnelli",
       "health": "http://127.0.0.1:3010/",
-      "url": "https://furnelli.rndrs.com"
+      "url": "https://furnelli.rndrs.com",
+      "actions": [
+        {
+          "label": "Opened the studio",
+          "path": "^/studio(/|$)"
+        },
+        {
+          "label": "Created a design",
+          "method": "POST",
+          "path": "^/api/designs$",
+          "key": true
+        },
+        {
+          "label": "Edited a design",
+          "method": "PATCH",
+          "path": "^/api/designs/[^/]+$",
+          "key": true
+        },
+        {
+          "label": "Asked the assistant",
+          "method": "POST",
+          "path": "^/api/designs/[^/]+/chat$",
+          "key": true
+        },
+        {
+          "label": "Approved a design",
+          "method": "POST",
+          "path": "^/api/designs/[^/]+/approve$",
+          "key": true
+        },
+        {
+          "label": "Viewed a plan",
+          "path": "^/plan/"
+        }
+      ]
     },
     {
       "id": "pixisort",
@@ -45,7 +102,19 @@
       "log": {
         "path": "/var/log/nginx/pixisort/access.log",
         "format": "combined"
-      }
+      },
+      "actions": [
+        {
+          "label": "Opened the app",
+          "path": "^/app/?$",
+          "key": true,
+          "note": "Sorting happens in the browser, so the server sees no more than this"
+        },
+        {
+          "label": "Read a guide",
+          "path": "^/guides/.+\\.html$"
+        }
+      ]
     },
     {
       "id": "appdash",

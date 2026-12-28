@@ -1,6 +1,8 @@
 """Settings from the environment and the app registry (config/apps.json)."""
+import hashlib
 import json
 import os
+import re
 from datetime import datetime, timezone
 
 try:
@@ -46,9 +48,28 @@ def apps():
             a.setdefault("health", None)
             a.setdefault("url", ("https://" + a["hosts"][0]) if a["hosts"] else None)
             a.setdefault("log", None)
+            a.setdefault("actions", [])
             a["slot"] = i
-        _apps_cache.update(mtime=m, apps=lst)
+            a["_actions"] = [
+                (x["label"], (x.get("method") or "GET").upper(), re.compile(x["path"]), bool(x.get("key")))
+                for x in a["actions"]
+            ]
+        actions = json.dumps([[a["id"], a["actions"]] for a in lst], sort_keys=True)
+        _apps_cache.update(mtime=m, apps=lst, actions_hash=hashlib.sha256(actions.encode()).hexdigest()[:16])
     return _apps_cache["apps"]
+
+
+def actions_hash():
+    """Changes whenever any app's "actions" list changes (the collector then recounts them)."""
+    apps()
+    return _apps_cache.get("actions_hash", "")
+
+
+def actions_of(app_id):
+    for a in apps():
+        if a["id"] == app_id:
+            return a["_actions"]
+    return []
 
 
 def app_for_host(host):

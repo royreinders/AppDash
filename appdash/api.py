@@ -114,6 +114,49 @@ def _traffic_totals(app_ids, since):
     return out
 
 
+def _usage(apps, since):
+    """Per app: each of its actions (people, times), people who did a key action, visits via a link."""
+    first_day, hour0 = config.local_day(since), since // 3600 * 3600
+    out = {}
+    for a in apps:
+        acts = a.get("actions") or []
+        people = {r["label"]: r["n"] for r in db.q(
+            "SELECT label, COUNT(*) n FROM actions WHERE app=? AND day>=? AND hour>=? GROUP BY label",
+            (a["id"], first_day, hour0))}
+        times = {r["k"]: r["n"] for r in db.q(
+            "SELECT k, SUM(n) n FROM daily_top WHERE app=? AND kind='action' AND day>=? GROUP BY k",
+            (a["id"], first_day))}
+        keys = [x["label"] for x in acts if x.get("key")]
+        used = 0
+        if keys:
+            used = db.one(
+                "SELECT COUNT(DISTINCT day || v) n FROM actions WHERE app=? AND day>=? AND hour>=? AND label IN (%s)"
+                % ",".join("?" * len(keys)), (a["id"], first_day, hour0, *keys))["n"]
+        referred = db.one("SELECT COALESCE(SUM(n),0) n FROM daily_top WHERE app=? AND kind='ref' AND day>=?",
+                          (a["id"], first_day))["n"]
+        out[a["id"]] = {
+            "configured": bool(acts), "used": used, "referred": referred,
+            "actions": [{"label": x["label"], "key": bool(x.get("key")), "note": x.get("note", ""),
+                         "people": people.get(x["label"], 0), "times": times.get(x["label"], 0)} for x in acts],
+        }
+    return out
+
+
+def _used_series(a, rng, since, start):
+    """People who did a key action, per hour (24h) or per local day."""
+    keys = [x["label"] for x in a.get("actions") or [] if x.get("key")]
+    if not keys:
+        return {}
+    marks = ",".join("?" * len(keys))
+    if rng == "24h":
+        rows = db.q("SELECT hour b, COUNT(DISTINCT v) n FROM actions WHERE app=? AND hour>=? AND label IN (%s) "
+                    "GROUP BY hour" % marks, (a["id"], start, *keys))
+    else:
+        rows = db.q("SELECT day b, COUNT(DISTINCT v) n FROM actions WHERE app=? AND day>=? AND label IN (%s) "
+                    "GROUP BY day" % marks, (a["id"], config.local_day(since), *keys))
+    return {r["b"]: r["n"] for r in rows}
+
+
 def _health_summary(since):
     res = {}
     for r in db.q("SELECT app, AVG(ok) up, AVG(ms) ms, COUNT(*) n FROM health WHERE ts>=? GROUP BY app", (since,)):
@@ -144,6 +187,7 @@ def overview(rng):
     health = _health_summary(since)
     spark = _spark(ids, since)
     cs, derr = containers()
+    usage = _usage(apps, since)
     out_apps = []
     for a in apps:
         mine = [c for c in cs if a.get("compose") and c["project"] == a["compose"]]
@@ -152,6 +196,7 @@ def overview(rng):
             "description": a.get("description", ""),
             "health": health.get(a["id"]), "has_health": bool(a.get("health")),
             "traffic": totals[a["id"]], "spark": spark[a["id"]], "containers": mine,
+            "usage": usage[a["id"]],
         })
     known = {a.get("compose") for a in apps}
     errs = collector.errors()
@@ -201,6 +246,10 @@ def app_detail(app_id, rng):
             "SELECT day, COUNT(*) n FROM visitors WHERE app=? AND day>=? GROUP BY day", (app_id, days[0]))}
         buckets = [_bucket(d, agg[d], vis.get(d, 0)) for d in days]
         unit = "day"
+        start = None
+    used = _used_series(a, rng, since, start)
+    for bk in buckets:
+        bk["used"] = used.get(bk["t"], 0)
 
     first_day = config.local_day(since)
     tops = {}
@@ -232,6 +281,7 @@ def app_detail(app_id, rng):
         "container_series": cser,
         "snippet": '<script defer src="%s/t.js" data-app="%s"></script>' % (config.PUBLIC_URL, app_id),
         "inapp": _inapp(a, rng),
+        "usage": _usage([a], since)[app_id],
     }
 
 

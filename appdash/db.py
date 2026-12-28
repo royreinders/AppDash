@@ -62,10 +62,17 @@ CREATE TABLE IF NOT EXISTS visitors (
 CREATE TABLE IF NOT EXISTS salts (day TEXT PRIMARY KEY, salt TEXT);
 
 -- Top-N style counters per local day:
--- kind = path | ref | country | browser | os | device | notfound | event | click | bot (crawler name) | suspect (reason)
+-- kind = path | ref (referring site, or utm_source/ref/source from the URL) | action | country | browser | os | device | notfound | event | click | bot (crawler name) | suspect (reason)
 CREATE TABLE IF NOT EXISTS daily_top (
   app TEXT, day TEXT, kind TEXT, k TEXT, n INTEGER DEFAULT 0,
   PRIMARY KEY (app, day, kind, k)
+);
+
+-- People who did one of an app's "actions" (apps.json), with the same salted daily hash as visitors.
+-- How often each action happened is in daily_top (kind = action).
+CREATE TABLE IF NOT EXISTS actions (
+  app TEXT, day TEXT, hour INTEGER, label TEXT, v TEXT,
+  PRIMARY KEY (app, day, label, v)
 );
 
 -- Where the log tailers are.

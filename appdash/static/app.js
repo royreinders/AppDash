@@ -348,7 +348,7 @@
     frag.appendChild(h("<h2>Apps <small>" + esc(rangeName) + "</small></h2>"));
     var apps = h('<div class="apps"></div>');
     d.apps.forEach(function (a) {
-      var st = appStatus(a), t = a.traffic;
+      var st = appStatus(a), t = a.traffic, u = a.usage;
       var running = a.containers.filter(function (c) { return c.state === "running"; });
       var mem = running.reduce(function (s, c) { return s + (c.mem || 0); }, 0);
       var cpu = running.reduce(function (s, c) { return s + (c.cpu || 0); }, 0);
@@ -360,12 +360,14 @@
         '<div class="head"><span class="dot" style="background:' + slot(a.slot) + '"></span><span class="name">' + esc(a.name) + "</span>" +
         '<span class="host">' + esc(a.hosts[0] || "") + "</span></div>" +
         '<div style="margin-top:6px">' + status(st[0], st[1]) + "</div>" +
-        '<div class="kpis"><div><b>' + compact(t.visitors) + "</b>visitors</div><div><b>" + compact(t.pageviews) + "</b>page views</div><div><b>" + compact(t.requests) + "</b>requests (all)</div></div>" +
+        '<div class="kpis"><div><b>' + compact(t.visitors) + "</b>visitors</div><div><b>" + compact(t.pageviews) + "</b>page views</div>" +
+        (u.configured ? "<div><b>" + compact(u.used) + "</b>used it</div>" : "<div><b>" + compact(t.requests) + "</b>requests (all)</div>") + "</div>" +
         spark(a.spark, slot(a.slot), { bars: true }) +
         '<div class="foot">' +
         (running.length || a.containers.length ? "<span>" + running.length + "/" + a.containers.length + " container" + (a.containers.length === 1 ? "" : "s") + " · " + pct(cpu, 1) + " CPU · " + bytes(mem) + "</span>" : "<span>No containers</span>") +
         (up ? "<span>" + up + "</span>" : "") +
         (human != null ? "<span>" + pct(human) + " of requests from people</span>" : "") +
+        (u.referred ? "<span>" + compact(u.referred) + " via links</span>" : "") +
         (t.s5 ? "<span>" + pct(errRate, 1) + " 5xx</span>" : "") +
         (t.p95 != null ? "<span>p95 ≤ " + ms(t.p95) + "</span>" : "") +
         "</div>";
@@ -376,7 +378,7 @@
     if (d.other && d.other.requests) {
       frag.appendChild(h('<p class="note">' + compact(d.other.requests) + (d.other.requests === 1 ? " request" : " requests") + " in this period were for hostnames that belong to no app (scanners, direct IP hits); nginx refuses those.</p>"));
     }
-    frag.appendChild(h('<p class="note">Visitors and page views count people only: crawlers (bots that say so) and suspicious traffic (scanners, scripts posing as browsers) are left out. Requests include everything. Visitors are counted per day without cookies, from a hash of IP address and browser with a salt that is replaced every day. The bars show page views per hour over the last 24 hours.</p>'));
+    frag.appendChild(h('<p class="note">Visitors and page views count people only: crawlers (bots that say so) and suspicious traffic (scanners, scripts posing as browsers) are left out. Requests include everything. Visitors are counted per day without cookies, from a hash of IP address and browser with a salt that is replaced every day. "Used it" counts people who did something in the app (see Usage on each app\'s page). The bars show page views per hour over the last 24 hours.</p>'));
 
     // containers
     frag.appendChild(h("<h2>Containers <small>" + d.containers.length + " total</small></h2>"));
@@ -430,6 +432,38 @@
       wrap.appendChild(c);
     }
     wrap.appendChild(h('<p class="note">Sessions are timed by the app\'s server from Start to Stop (or closing the tab); only daily totals are stored, nothing per person. Counting started on the day this was deployed, so earlier days show no sessions.</p>'));
+    return wrap;
+  }
+
+  // What people did in the app (apps.json "actions"), and where they came from.
+  function usage(d) {
+    var u = d.usage, t = d.totals, tp = d.tops;
+    var wrap = document.createElement("div");
+    wrap.appendChild(h("<h2>Usage <small>what people did, from the server's log</small></h2>"));
+    var tiles = h('<div class="tiles"></div>');
+    tiles.innerHTML =
+      tile("Used the app", u.configured ? compact(u.used) : "–", u.configured ? (t.visitors ? pct(100 * u.used / t.visitors) + " of visitors · " : "") + "people per day, summed" : "no actions set up") +
+      tile("Via links", compact(u.referred), "page views from another site or a tagged link");
+    wrap.appendChild(tiles);
+    var row = h('<div class="lists" style="margin-top:10px"></div>');
+    var table = '<section class="panel list"><h3>What people did</h3>' + (u.actions.length ?
+      '<table class="acts"><thead><tr><th>Action</th><th class="n">People</th><th class="n">Times</th></tr></thead><tbody>' +
+      u.actions.map(function (x) {
+        return '<tr' + (x.note ? ' title="' + esc(x.note) + '"' : "") + "><td>" + esc(x.label) + (x.key ? ' <span class="key" title="Counts as using the app">use</span>' : "") +
+          '</td><td class="n">' + compact(x.people) + '</td><td class="n">' + compact(x.times) + "</td></tr>";
+      }).join("") + "</tbody></table>" :
+      '<div class="none">No actions set up for this app: add an <code>actions</code> list to its entry in <code>config/apps.json</code>.</div>') + "</section>";
+    row.innerHTML = table + topList("Where people came from", tp.ref);
+    wrap.appendChild(row);
+    if (u.configured) {
+      var xs = d.buckets.map(function (r) { return r.t; });
+      var c = h('<div class="charts" style="margin-top:10px"></div>');
+      c.appendChild(chartPanel(d.unit === "hour" ? "People using the app per hour" : "People using the app per day", "",
+        [{ name: "People", color: slot(d.app.slot), values: d.buckets.map(function (r) { return r.used; }) }],
+        { x: xs, kind: "bar", unit: d.unit, span: d.unit === "hour" ? 86400 : 30 * 86400 }));
+      wrap.appendChild(c);
+    }
+    wrap.appendChild(h('<p class="note">An action is a request to the app that only happens when someone uses it (creating a design, starting the camera), matched on method and path; the ones marked <span class="key">use</span> count as using the app. People are counted per day with the same salted hash as visitors, and crawlers and suspicious traffic are left out. Your own use counts too. "Via links" counts page views whose referring page is another site, or whose URL carries <code>?utm_source=</code>, <code>?ref=</code> or <code>?source=</code>: tag links you share (<code>?ref=reddit</code>) to see them here, since many apps and sites send no referrer.</p>'));
     return wrap;
   }
 
@@ -489,6 +523,7 @@
       });
     }
     var sspan = { "24h": 86400, "7d": 604800, "30d": 2592000 }[d.range];
+    frag.appendChild(usage(d));
     if (d.inapp) frag.appendChild(engagement(d.inapp, d.range));
     frag.appendChild(h("<h2>Health &amp; resources</h2>"));
     var c2 = h('<div class="charts"></div>');
@@ -509,7 +544,7 @@
     frag.appendChild(h("<h2>Audience</h2>"));
     var tp = d.tops;
     var lists = h('<div class="lists"></div>');
-    lists.innerHTML = topList("Top pages", tp.path) + topList("Referrers", tp.ref) +
+    lists.innerHTML = topList("Top pages", tp.path) +
       topList("Countries", tp.country, function (k) { return country(k) + " (" + k + ")"; }) +
       topList("Browsers", tp.browser) + topList("Operating systems", tp.os) + topList("Devices", tp.device) +
       topList("Not found (404)", tp.notfound);

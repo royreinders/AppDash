@@ -223,6 +223,7 @@ def purge():
     old_day = config.local_day(now - 95 * 86400)
     c.execute("DELETE FROM daily_top WHERE day < ?", (old_day,))
     c.execute("DELETE FROM visitors WHERE day < ?", (old_day,))
+    c.execute("DELETE FROM actions WHERE day < ?", (old_day,))
     # Yesterday's salt is kept for late log lines; older ones are destroyed.
     c.execute("DELETE FROM salts WHERE day < ?", (config.local_day(now - 86400),))
 
@@ -242,6 +243,15 @@ def errors():
     return dict(_state["errors"])
 
 
+def _recount_actions():
+    """An app's "actions" list changed: count them again over the log lines already read."""
+    h = config.actions_hash()
+    t0 = time.time()
+    n = weblogs.recount_actions()
+    db.kv_set("actions_hash", h)
+    print("app actions recounted from %d log lines in %.1f s" % (n, time.time() - t0), flush=True)
+
+
 def loop():
     if db.init():
         t0 = time.time()
@@ -253,6 +263,8 @@ def loop():
         now = time.time()
         if now - last["logs"] >= 10:
             last["logs"] = now
+            if config.actions_hash() != db.kv_get("actions_hash"):
+                _guard("actions", _recount_actions)
             _guard("logs", weblogs.run_once)
         if now - last["sys"] >= config.SYS_INTERVAL:
             last["sys"] = now

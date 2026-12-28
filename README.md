@@ -70,5 +70,12 @@ lengths and returning users.
 To track a new app, add it to `config/apps.json` (`id`, `name`, `hosts`, `compose`, `health`).
 Traffic for its hostnames is picked up automatically if its nginx server block has no `access_log` of its own.
 
+To see whether people actually use an app, give it an `"actions"` list: requests that only happen
+when someone uses it, such as `{"label": "Created a design", "method": "POST", "path": "^/api/designs$", "key": true}`
+(`path` is a regex on the path without the query; `key` marks actions that count as "used it").
+The **Usage** section on the app's page shows people and times per action, people using the app per
+day, and where visits came from: referring sites, plus `?utm_source=`, `?ref=` or `?source=` on the
+landing URL. Changing the list recounts it over the logs already read.
+
 To record clicks in an app, add the snippet shown on its page in the dashboard and allow
 `https://dash.rndrs.com` in that app's CSP (`script-src` and `connect-src`).

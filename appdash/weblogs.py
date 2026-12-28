@@ -15,7 +15,7 @@ import secrets
 import time
 from collections import defaultdict
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import config, db
 
@@ -158,6 +158,7 @@ class Agg:
         self.minute = defaultdict(lambda: [0, 0])
         self.top = defaultdict(int)
         self.visitors = set()
+        self.actions = set()
         self.salts = {}
 
     def salt(self, day):
@@ -211,12 +212,14 @@ class Agg:
             return
         if status == 404:
             self.top[(app, day, "notfound", path)] += 1
+        self.add_actions(app, r, day, hour, path)
         if not is_page:
             return
         h["pageviews"] += 1
         mn[1] += 1
         self.top[(app, day, "path", path)] += 1
         ref = r["ref"]
+        rh = ""
         if ref and ref != "-":
             try:
                 rh = (urlsplit(ref).hostname or "").lower()
@@ -224,8 +227,12 @@ class Agg:
                 rh = ""
             if rh.startswith("www."):
                 rh = rh[4:]
-            if rh and rh not in own_hosts:
-                self.top[(app, day, "ref", rh)] += 1
+        if rh and rh not in own_hosts:
+            self.top[(app, day, "ref", rh)] += 1
+        else:
+            src = _campaign(r["uri"])
+            if src:
+                self.top[(app, day, "ref", src)] += 1
         cc = r["cc"]
         if cc and len(cc) == 2 and cc not in ("XX", "T1"):
             self.top[(app, day, "country", cc.upper())] += 1
@@ -233,11 +240,24 @@ class Agg:
         self.top[(app, day, "browser", b)] += 1
         self.top[(app, day, "os", o)] += 1
         self.top[(app, day, "device", d)] += 1
-        ipkey = "%s|%s|%s|%s" % (self.salt(day), app, ua or "-", r["ip"])
-        self.visitors.add((app, day, hour, hashlib.sha256(ipkey.encode()).hexdigest()[:20]))
+        self.visitors.add((app, day, hour, self.person(app, day, r)))
+
+    def person(self, app, day, r):
+        """Salted daily hash of IP address and browser: the same person on the same day, nothing more."""
+        ipkey = "%s|%s|%s|%s" % (self.salt(day), app, r["ua"] or "-", r["ip"])
+        return hashlib.sha256(ipkey.encode()).hexdigest()[:20]
+
+    def add_actions(self, app, r, day, hour, path):
+        """Count the app's "actions" (apps.json) that this request from a person is."""
+        if r["status"] >= 400:
+            return
+        for label, method, rx, _key in config.actions_of(app):
+            if r["method"] == method and rx.search(path):
+                self.top[(app, day, "action", label)] += 1
+                self.actions.add((app, day, hour, label, self.person(app, day, r)))
 
     def flush(self):
-        if not (self.hourly or self.minute or self.top or self.visitors):
+        if not (self.hourly or self.minute or self.top or self.visitors or self.actions):
             return
         c = db.conn()
         c.execute("BEGIN")
@@ -261,6 +281,7 @@ class Agg:
                     (app, day, kind, k, n),
                 )
             c.executemany("INSERT OR IGNORE INTO visitors(app,day,hour,v) VALUES(?,?,?,?)", list(self.visitors))
+            c.executemany("INSERT OR IGNORE INTO actions(app,day,hour,label,v) VALUES(?,?,?,?,?)", list(self.actions))
             c.execute("COMMIT")
         except Exception:
             c.execute("ROLLBACK")
@@ -405,7 +426,7 @@ def rebuild():
     Client-side events and clicks are kept: they are not in the logs."""
     c = db.conn()
     c.execute("BEGIN")
-    for t in ("hourly", "minute", "visitors", "cursors"):
+    for t in ("hourly", "minute", "visitors", "actions", "cursors"):
         c.execute("DELETE FROM " + t)
     c.execute("DELETE FROM daily_top WHERE kind NOT IN ('event','click')")
     c.execute("COMMIT")
@@ -421,6 +442,86 @@ def rebuild():
                 if os.path.exists(p):
                     n += _ingest_file(p, fmt, app)
         n += tail(path, fmt, app)
+    return n
+
+
+CAMPAIGN_KEYS = ("utm_source", "ref", "source")
+
+
+def _campaign(uri):
+    """utm_source / ref / source from a landing URL, for links that carry no Referer (apps, emails)."""
+    if "?" not in uri:
+        return None
+    try:
+        qs = parse_qs(uri.split("?", 1)[1])
+    except ValueError:
+        return None
+    for k in CAMPAIGN_KEYS:
+        v = (qs.get(k) or [""])[0].strip().lower()
+        if v and re.fullmatch(r"[\w.\- ]{1,40}", v):
+            return "%s (%s)" % (v, k)
+    return None
+
+
+def _read_upto(path, pos):
+    """A whole log file (gzipped or not), or its first pos bytes."""
+    import gzip
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rb") as f:
+        data = f.read() if pos is None else f.read(pos)
+    return data.decode("utf-8", "replace").splitlines()
+
+
+def recount_actions():
+    """Count every app's actions again from the logs, up to where the tailers are (they count the
+    rest as usual). Everything else is left alone."""
+    c = db.conn()
+    c.execute("BEGIN")
+    c.execute("DELETE FROM actions")
+    c.execute("DELETE FROM daily_top WHERE kind='action'")
+    c.execute("COMMIT")
+    sources = [(config.NGINX_JSON_LOG, "json", None)]
+    for a in config.apps():
+        lg = a.get("log")
+        if lg and lg.get("path"):
+            sources.append((lg["path"], lg.get("format", "combined"), a["id"]))
+    n = 0
+    for path, fmt, fixed_app in sources:
+        cur = db.one("SELECT inode,pos FROM cursors WHERE path=?", (path,))
+        if cur is None:
+            continue  # not read yet: the tailer will count everything
+        files = []
+        for i in range(14, 1, -1):
+            for p in (path + ".%d.gz" % i, path + ".%d" % i):
+                if os.path.exists(p):
+                    files.append((p, None))
+        for p in (path + ".1", path):
+            try:
+                ino = os.stat(p).st_ino
+            except OSError:
+                continue
+            if ino == cur["inode"]:
+                files.append((p, cur["pos"]))
+                break
+            files.append((p, None))
+        parse = _parse_json if fmt == "json" else _parse_combined
+        agg = Agg()
+        for p, pos in files:
+            for line in _read_upto(p, pos):
+                r = parse(line)
+                if not r:
+                    continue
+                app = fixed_app or config.app_for_host(r["host"])
+                if not app or not config.actions_of(app):
+                    continue
+                path_only = r["uri"].split("?", 1)[0][:200] or "/"
+                if classify(r["ua"] or "", path_only, r.get("al"), r.get("sfm"))[0] != "human":
+                    continue
+                agg.add_actions(app, r, config.local_day(r["ts"]), int(r["ts"]) // 3600 * 3600, path_only)
+                n += 1
+                if n % 5000 == 0:
+                    agg.flush()
+        agg.flush()
     return n
 
 
