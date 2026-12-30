@@ -573,7 +573,7 @@
     var bl = h('<div class="lists"></div>');
     bl.innerHTML = topList("Crawlers and tools", tp.bot) + topList("Suspicious, and why", tp.suspect);
     frag.appendChild(bl);
-    frag.appendChild(h('<p class="note">Crawlers name themselves in their user agent (search engines, link previews, curl). Suspicious requests claim to be a browser but give themselves away: probing for config files, a browser version years out of date, or missing headers that every real browser sends (<code>Accept-Language</code>, <code>Sec-Fetch-Mode</code>; recorded for apps on the shared log, not for apps with their own log file).</p>'));
+    frag.appendChild(h('<p class="note">Crawlers name themselves in their user agent (search engines, link previews, curl). Suspicious requests claim to be a browser but give themselves away: probing for config files, a browser version years out of date, or missing headers that every real browser sends (<code>Accept-Language</code>, <code>Sec-Fetch-Mode</code>; recorded for apps on the shared log, not for apps with their own log file), or loading more than 8 pages in a minute (the whole day then counts as suspicious). Requests from this server itself (tests, tools) are listed as crawlers. Pages fetched in the background, by a service worker caching the app or a script, are not counted as page views at all.</p>'));
 
     frag.appendChild(h("<h2>Clicks &amp; events</h2>"));
     var ev = h('<div class="lists"></div>');

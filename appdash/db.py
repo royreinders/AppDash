@@ -99,7 +99,7 @@ def conn() -> sqlite3.Connection:
     return c
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3  # 3: this server, too-fast visitors, background fetches
 
 
 def init():
